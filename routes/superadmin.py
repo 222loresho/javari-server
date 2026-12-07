@@ -148,6 +148,28 @@ def delete_market(mid):
     )
     return jsonify({"message": "Market and all associated data deleted"})
 
+@superadmin_bp.route("/markets/<int:mid>/products/seed-menu", methods=["POST"])
+@jwt_required()
+def seed_market_menu(mid):
+    err = require_superadmin()
+    if err:
+        return err
+
+    market = Market.query.get(mid)
+    if not market:
+        return jsonify({"error": "Market not found"}), 404
+
+    from menu_catalog import MENU_CATALOG, sync_menu
+    added = sync_menu(market.id)
+    catalog_count = sum(len(items) for _, items in MENU_CATALOG)
+    audit_log("market.menu.seed", f"added {added} QR-MENU products to venue {market.id}")
+    return jsonify({
+        "market": market.name,
+        "catalog_count": catalog_count,
+        "added": added,
+    })
+
+
 @superadmin_bp.route("/orders/clear", methods=["POST"])
 @jwt_required()
 def clear_open_orders():

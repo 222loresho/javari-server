@@ -85,20 +85,25 @@ def _norm(name):
     return re.sub(r"[^a-z0-9]+", " ", str(name or "").lower().replace("&", " and ")).strip()
 
 
-def sync_menu():
-    """Insert customer-menu items that are missing from the POS catalog.
+def sync_menu(market_id=None):
+    """Insert missing QR-MENU products into one market catalog.
 
-    Idempotent: matches on normalized existing names, so it can run on every
-    startup without creating duplicates or overwriting admin edits.
+    Matching is scoped to the market and uses normalized names, so repeat
+    calls preserve existing product prices and stock. New market products
+    start at zero stock.
     """
-    existing = {_norm(p.name) for p in Product.query.all()}
-    categories = {_norm(c.name): c for c in Category.query.all()}
+    existing = {
+        _norm(p.name) for p in Product.query.filter_by(market_id=market_id).all()
+    }
+    categories = {
+        _norm(c.name): c for c in Category.query.filter_by(market_id=market_id).all()
+    }
     added = 0
 
     for category_name, items in MENU_CATALOG:
         category = categories.get(_norm(category_name))
         if category is None:
-            category = Category(name=category_name)
+            category = Category(name=category_name, market_id=market_id)
             db.session.add(category)
             db.session.flush()
             categories[_norm(category_name)] = category
@@ -106,7 +111,13 @@ def sync_menu():
         for name, price in items:
             if _norm(name) in existing:
                 continue
-            db.session.add(Product(name=name, price=price, stock=100, category_id=category.id))
+            db.session.add(Product(
+                name=name,
+                price=price,
+                stock=0 if market_id is not None else 100,
+                category_id=category.id,
+                market_id=market_id,
+            ))
             existing.add(_norm(name))
             added += 1
 

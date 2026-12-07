@@ -3,7 +3,7 @@ from flask_jwt_extended import jwt_required, get_jwt_identity
 from extensions import db
 from models.user import User
 from models.market import Market
-from models.sale import Sale
+from models.sale import Sale, SaleItem
 from models.order import Order, OrderItem
 from models.product import Product
 from models.category import Category
@@ -86,22 +86,67 @@ def update_market(mid):
 def delete_market(mid):
     err = require_superadmin()
     if err: return err
-    m = Market.query.get_or_404(mid)
-    refs = {
-        "user(s)":     User.query.filter_by(market_id=mid).count(),
-        "product(s)":  Product.query.filter_by(market_id=mid).count(),
-        "category(ies)": Category.query.filter_by(market_id=mid).count(),
-        "sale(s)":     Sale.query.filter_by(market_id=mid).count(),
-        "order(s)":    Order.query.filter_by(market_id=mid).count(),
-    }
-    used = [f"{count} {label}" for label, count in refs.items() if count]
-    if used:
-        return jsonify({"error": f"This venue still has {', '.join(used)}. Reassign or remove them first."}), 400
-    name, code = m.name, m.code
-    db.session.delete(m)
+    market = Market.query.get_or_404(mid)
+    name, code = market.name, market.code
+
+    # Remove child rows before their tenant records to satisfy the database FKs.
+    # Also include records linked through a tenant user/product in case an older
+    # row was created before market_id was populated.
+    users = User.query.filter(
+        User.market_id == mid, User.role != "super_admin"
+    ).all()
+    user_ids = [u.id for u in users]
+    orders = Order.query.filter(
+        (Order.market_id == mid) | Order.cashier_id.in_(user_ids)
+    ).all()
+    sales = Sale.query.filter(
+        (Sale.market_id == mid) | Sale.cashier_id.in_(user_ids)
+    ).all()
+    order_ids = [o.id for o in orders]
+    sale_ids = [sale.id for sale in sales]
+    products = Product.query.filter_by(market_id=mid).all()
+    product_ids = [product.id for product in products]
+    categories = Category.query.filter_by(market_id=mid).all()
+    category_ids = [category.id for category in categories]
+
+    if order_ids or product_ids:
+        OrderItem.query.filter(
+            OrderItem.order_id.in_(order_ids) | OrderItem.product_id.in_(product_ids)
+        ).delete(synchronize_session=False)
+    if sale_ids or product_ids:
+        SaleItem.query.filter(
+            SaleItem.sale_id.in_(sale_ids) | SaleItem.product_id.in_(product_ids)
+        ).delete(synchronize_session=False)
+    if order_ids:
+        Order.query.filter(Order.id.in_(order_ids)).delete(synchronize_session=False)
+    if sale_ids:
+        Sale.query.filter(Sale.id.in_(sale_ids)).delete(synchronize_session=False)
+    if product_ids:
+        Product.query.filter(Product.id.in_(product_ids)).delete(synchronize_session=False)
+    if category_ids:
+        # Unlink any inconsistent cross-market product before removing categories.
+        Product.query.filter(Product.category_id.in_(category_ids)).update(
+            {Product.category_id: None}, synchronize_session=False
+        )
+        Category.query.filter(Category.id.in_(category_ids)).delete(synchronize_session=False)
+
+    if user_ids:
+        User.query.filter(User.id.in_(user_ids)).update(
+            {User.manager_id: None}, synchronize_session=False
+        )
+        User.query.filter(User.id.in_(user_ids)).delete(synchronize_session=False)
+    # Platform accounts are retained even if a legacy row was assigned to a market.
+    User.query.filter(User.market_id == mid, User.role == "super_admin").update(
+        {User.market_id: None}, synchronize_session=False
+    )
+    db.session.delete(market)
     db.session.commit()
-    audit_log("market.delete", f"{name} ({code})")
-    return jsonify({"message": "Market deleted"})
+    audit_log(
+        "market.delete",
+        f"{name} ({code}); removed {len(users)} users, {len(products)} products, "
+        f"{len(categories)} categories, {len(orders)} orders, {len(sales)} sales",
+    )
+    return jsonify({"message": "Market and all associated data deleted"})
 
 @superadmin_bp.route("/orders/clear", methods=["POST"])
 @jwt_required()

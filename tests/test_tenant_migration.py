@@ -5,11 +5,12 @@ os.environ["JWT_SECRET"] = "test-secret-that-is-at-least-32-bytes-long"
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 
 from app import app, db, ensure_single_market_data_backfill
+from flask_jwt_extended import create_access_token
 from models.category import Category
 from models.market import Market
-from models.order import Order
+from models.order import Order, OrderItem
 from models.product import Product
-from models.sale import Sale
+from models.sale import Sale, SaleItem
 from models.user import User
 
 
@@ -54,6 +55,44 @@ class SingleMarketBackfillTests(unittest.TestCase):
         ensure_single_market_data_backfill()
 
         self.assertIsNone(Product.query.one().market_id)
+
+    def test_superadmin_market_delete_removes_tenant_users_and_records(self):
+        market = Market(name="Delete Me")
+        db.session.add(market)
+        db.session.flush()
+        owner = User(name="Owner", username="owner", password="", role="admin", market_id=market.id)
+        root = User(name="Root", username="root", password="", role="super_admin")
+        category = Category(name="Meals", market_id=market.id)
+        db.session.add_all([owner, root, category])
+        db.session.flush()
+        product = Product(name="Rice", price=10, stock=1, market_id=market.id, category_id=category.id)
+        db.session.add(product)
+        db.session.flush()
+        order = Order(total=10, cashier_id=owner.id, market_id=market.id)
+        sale = Sale(total=10, cashier_id=owner.id, market_id=market.id)
+        db.session.add_all([order, sale])
+        db.session.flush()
+        db.session.add_all([
+            OrderItem(order_id=order.id, product_id=product.id, quantity=1, price=10, subtotal=10),
+            SaleItem(sale_id=sale.id, product_id=product.id, quantity=1, price=10, subtotal=10),
+        ])
+        db.session.commit()
+        market_id, root_id = market.id, root.id
+        token = create_access_token(identity=str(root_id))
+
+        response = app.test_client().delete(
+            f"/api/superadmin/markets/{market_id}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+        self.assertEqual(response.status_code, 200, response.get_json())
+        self.assertIsNone(db.session.get(Market, market_id))
+        self.assertEqual(User.query.filter_by(market_id=market_id).count(), 0)
+        self.assertEqual(Product.query.filter_by(market_id=market_id).count(), 0)
+        self.assertEqual(Category.query.filter_by(market_id=market_id).count(), 0)
+        self.assertEqual(Order.query.filter_by(market_id=market_id).count(), 0)
+        self.assertEqual(Sale.query.filter_by(market_id=market_id).count(), 0)
+        self.assertIsNotNone(db.session.get(User, root_id))
 
 
 if __name__ == "__main__":

@@ -94,6 +94,44 @@ class SingleMarketBackfillTests(unittest.TestCase):
         self.assertEqual(Sale.query.filter_by(market_id=market_id).count(), 0)
         self.assertIsNotNone(db.session.get(User, root_id))
 
+    def test_clear_tables_removes_all_order_statuses_and_bills_for_selected_market(self):
+        market = Market(name="Clear Me")
+        other_market = Market(name="Keep Me")
+        root = User(name="Root", username="root", password="", role="super_admin")
+        db.session.add_all([market, other_market, root])
+        db.session.flush()
+        orders = [
+            Order(status=status, total=1, market_id=market.id)
+            for status in ("pending", "submitted", "confirmed")
+        ]
+        other_order = Order(status="confirmed", total=1, market_id=other_market.id)
+        bills = [Sale(total=1, market_id=market.id), Sale(total=1, market_id=other_market.id)]
+        db.session.add_all([*orders, other_order, *bills])
+        db.session.flush()
+        db.session.add_all([
+            *(OrderItem(order_id=order.id, quantity=1, price=1, subtotal=1) for order in orders),
+            OrderItem(order_id=other_order.id, quantity=1, price=1, subtotal=1),
+            SaleItem(sale_id=bills[0].id, quantity=1, price=1, subtotal=1),
+            SaleItem(sale_id=bills[1].id, quantity=1, price=1, subtotal=1),
+        ])
+        db.session.commit()
+        market_id, other_market_id = market.id, other_market.id
+        token = create_access_token(identity=str(root.id))
+
+        response = app.test_client().post(
+            "/api/superadmin/orders/clear",
+            json={"market_id": market_id},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+        self.assertEqual(response.status_code, 200, response.get_json())
+        self.assertEqual(response.get_json()["orders_removed"], 3)
+        self.assertEqual(response.get_json()["bills_removed"], 1)
+        self.assertEqual(Order.query.filter_by(market_id=market_id).count(), 0)
+        self.assertEqual(Sale.query.filter_by(market_id=market_id).count(), 0)
+        self.assertEqual(Order.query.filter_by(market_id=other_market_id).count(), 1)
+        self.assertEqual(Sale.query.filter_by(market_id=other_market_id).count(), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

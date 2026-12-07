@@ -155,7 +155,8 @@ def clear_open_orders():
     if err: return err
     d   = request.get_json(silent=True) or {}
     mid = d.get("market_id")
-    q   = Order.query.filter(Order.status.in_(("pending", "submitted")))
+    orders_query = Order.query
+    sales_query = Sale.query
     if mid not in (None, "", "all"):
         try:
             mid = int(mid)
@@ -163,23 +164,38 @@ def clear_open_orders():
             return jsonify({"error": "Invalid venue"}), 400
         if not Market.query.get(mid):
             return jsonify({"error": "Venue not found"}), 404
-        q = q.filter(Order.market_id == mid)
+        orders_query = orders_query.filter(Order.market_id == mid)
+        sales_query = sales_query.filter(Sale.market_id == mid)
     else:
         mid = None
-    orders = q.all()
-    counts = {"pending": 0, "submitted": 0}
-    for o in orders:
-        counts[o.status] = counts.get(o.status, 0) + 1
-        OrderItem.query.filter_by(order_id=o.id).delete()
-        db.session.delete(o)
+    orders = orders_query.all()
+    sales = sales_query.all()
+    order_ids = [o.id for o in orders]
+    sale_ids = [sale.id for sale in sales]
+    counts = {"pending": 0, "submitted": 0, "confirmed": 0}
+    for order in orders:
+        counts[order.status] = counts.get(order.status, 0) + 1
+    if order_ids:
+        OrderItem.query.filter(OrderItem.order_id.in_(order_ids)).delete(synchronize_session=False)
+        Order.query.filter(Order.id.in_(order_ids)).delete(synchronize_session=False)
+    if sale_ids:
+        SaleItem.query.filter(SaleItem.sale_id.in_(sale_ids)).delete(synchronize_session=False)
+        Sale.query.filter(Sale.id.in_(sale_ids)).delete(synchronize_session=False)
     db.session.commit()
     label = f"venue {mid}" if mid is not None else "all venues"
-    audit_log("orders.clear_open", f"{label}: removed {len(orders)} ({counts['pending']} pending, {counts['submitted']} submitted)")
+    audit_log(
+        "tables.clear_all",
+        f"{label}: removed {len(orders)} table orders and {len(sales)} bills "
+        f"({counts['pending']} pending, {counts['submitted']} submitted, {counts['confirmed']} confirmed)",
+    )
     return jsonify({
-        "message": f"Cleared {len(orders)} open table(s)",
-        "removed": len(orders),
+        "message": f"Cleared {len(orders)} table order(s) and {len(sales)} bill(s)",
+        "removed": len(orders) + len(sales),
+        "orders_removed": len(orders),
+        "bills_removed": len(sales),
         "pending": counts["pending"],
         "submitted": counts["submitted"],
+        "confirmed": counts["confirmed"],
     })
 
 # ── Dashboard analytics ───────────────────────────────────────────────────────

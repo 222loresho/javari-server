@@ -103,6 +103,7 @@ def ensure_schema():
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
             app.logger.info("Added %s.%s column", table, column)
         ensure_venue_codes()
+        ensure_single_market_data_backfill()
         ensure_username_scope()
         ensure_pin_hashes()
 
@@ -128,6 +129,41 @@ def ensure_venue_codes():
                 ))
         except Exception:
             app.logger.exception("Could not enforce venue code uniqueness")
+
+def ensure_single_market_data_backfill():
+    """Assign legacy unscoped records when the database has one clear owner.
+
+    Old single-restaurant installations predate market_id. Once a second market
+    exists, assigning those records automatically would risk exposing them to
+    the wrong restaurant, so ambiguous databases are left untouched.
+    """
+    markets = Market.query.order_by(Market.id).all()
+    if len(markets) != 1:
+        return
+    market_id = markets[0].id
+    tables = set(inspect(db.engine).get_table_names())
+    models = (("categories", Category), ("products", Product),
+              ("sales", Sale), ("orders", Order))
+    changed = []
+    for table, model in models:
+        if table not in tables:
+            continue
+        count = model.query.filter(model.market_id.is_(None)).update(
+            {model.market_id: market_id}, synchronize_session=False
+        )
+        if count:
+            changed.append(f"{table}={count}")
+    if "users" in tables:
+        count = User.query.filter(
+            User.market_id.is_(None), User.role != "super_admin"
+        ).update({User.market_id: market_id}, synchronize_session=False)
+        if count:
+            changed.append(f"users={count}")
+    if changed:
+        db.session.commit()
+        app.logger.info("Assigned legacy unscoped records to market %s (%s)",
+                        market_id, ", ".join(changed))
+
 
 def ensure_username_scope():
     """Usernames are unique per venue (plus one platform namespace), not globally."""

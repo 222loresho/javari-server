@@ -159,14 +159,19 @@ def seed_market_menu(mid):
     if not market:
         return jsonify({"error": "Market not found"}), 404
 
-    from menu_catalog import MENU_CATALOG, sync_menu
-    added = sync_menu(market.id)
-    catalog_count = sum(len(items) for _, items in MENU_CATALOG)
+    from menu_catalog import fetch_github_menu_catalog, sync_menu
+    try:
+        catalog = fetch_github_menu_catalog()
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 502
+    added = sync_menu(market.id, catalog=catalog)
+    catalog_count = sum(len(items) for _, items in catalog)
     audit_log("market.menu.seed", f"added {added} QR-MENU products to venue {market.id}")
     return jsonify({
         "market": market.name,
         "catalog_count": catalog_count,
         "added": added,
+        "source": "github",
     })
 
 
